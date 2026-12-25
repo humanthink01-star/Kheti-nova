@@ -102,11 +102,20 @@ async function requests(req, db) {
   const { d, ref, p } = data;
   if (!/^KN-[0-9A-F]{8}$/.test(d) || !/^KN-REF-\d{6}$/.test(ref) || !Object.hasOwn(PLANS, p)) return reply({ error: 'bad' }, 400);
   const key = `req:${d}:${ref}`, items = await all();
-  if (items.some(x => x.key === key)) return reply({ ok: true });
+  const n = String(data.n ?? '').trim().slice(0, 40), m = /^\d{10}$/.test(data.m) ? data.m : '';
+  const same = items.find(x => x.key === key);
+  if (same) {
+    // बाद में भरा गया नाम/मोबाइल जोड़ें; बाकी वही रहे
+    if (n || m) {
+      const { key: _, ...old } = same;
+      await db.sql`INSERT INTO kn_store (key, value) VALUES (${key}, ${JSON.stringify({ ...old, n: n || old.n, m: m || old.m })}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`;
+    }
+    return reply({ ok: true });
+  }
   // एक फ़ोन से ज़्यादा से ज़्यादा 5, कुल 300; भरने पर सबसे पुराने हटते हैं
   const extra = [...items.filter(x => x.d === d).slice(4), ...items.slice(299)];
   for (const x of extra) await drop(x.key);
-  const value = JSON.stringify({ d, ref, p, a: PLANS[p], t: Date.now(), n: String(data.n ?? '').trim().slice(0, 40), m: /^\d{10}$/.test(data.m) ? data.m : '' });
+  const value = JSON.stringify({ d, ref, p, a: PLANS[p], t: Date.now(), n, m });
   await db.sql`INSERT INTO kn_store (key, value) VALUES (${key}, ${value}) ON CONFLICT (key) DO NOTHING`;
   return reply({ ok: true });
 }
