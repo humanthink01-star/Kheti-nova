@@ -1,4 +1,4 @@
-// Kheti Nova: हटाए गए सदस्यों की सूची और एडमिन के संदेश (Netlify Database में)
+// Kheti Nova: हटाए गए सदस्य, एडमिन के संदेश और भुगतान अनुरोध (Netlify Database में)
 // पासवर्ड कहीं नहीं लिखना पड़ता: Netlify कनेक्शन अपने-आप देता है।
 import { getDatabase } from '@netlify/database';
 import { purgeCache } from '@netlify/functions';
@@ -68,11 +68,41 @@ async function news(req, db) {
   return reply({ ok: true, ...(p && p.i === m.i ? await notify(p) : { push: 'off' }) });
 }
 
+// ग्राहक के भुगतान अनुरोध: लिख कोई भी सकता है, पढ़/हटा सिर्फ़ एडमिन (मुहर से)
+const PLANS = { Basic: 99, Pro: 199, Premium: 299 };
+async function requests(req, db) {
+  if (req.method !== 'POST') return reply({ error: 'method' }, 405);
+  const data = await req.json().catch(() => null);
+  if (!data || typeof data !== 'object') return reply({ error: 'bad' }, 400);
+  const all = async () => (await db.sql`SELECT key, value FROM kn_store WHERE key LIKE 'req:%'`).map(r => ({ key: r.key, ...JSON.parse(r.value) })).sort((a, b) => b.t - a.t);
+  const drop = key => db.sql`DELETE FROM kn_store WHERE key = ${key}`;
+  if (data.auth !== undefined) {
+    const m = await read(data.auth, 'list.');
+    if (!m) return reply({ error: 'signature' }, 403);
+    if (!(Math.abs(Date.now() - m.t) < 6e5)) return reply({ error: 'time' }, 400);
+    for (const x of Array.isArray(m.del) ? m.del.slice(0, 50) : []) await drop(`req:${x.d}:${x.ref}`);
+    const items = await all();
+    for (const x of items.filter(x => Date.now() - x.t > 60 * DAY)) await drop(x.key);
+    return reply({ items: items.filter(x => Date.now() - x.t <= 60 * DAY).map(({ key, ...x }) => x) }, 200, { 'cache-control': 'no-store' });
+  }
+  const { d, ref, p } = data;
+  if (!/^KN-[0-9A-F]{8}$/.test(d) || !/^KN-REF-\d{6}$/.test(ref) || !Object.hasOwn(PLANS, p)) return reply({ error: 'bad' }, 400);
+  const key = `req:${d}:${ref}`, items = await all();
+  if (items.some(x => x.key === key)) return reply({ ok: true });
+  // एक फ़ोन से ज़्यादा से ज़्यादा 5, कुल 300; भरने पर सबसे पुराने हटते हैं
+  const extra = [...items.filter(x => x.d === d).slice(4), ...items.slice(299)];
+  for (const x of extra) await drop(x.key);
+  const value = JSON.stringify({ d, ref, p, a: PLANS[p], t: Date.now(), n: String(data.n ?? '').trim().slice(0, 40), m: /^\d{10}$/.test(data.m) ? data.m : '' });
+  await db.sql`INSERT INTO kn_store (key, value) VALUES (${key}, ${value}) ON CONFLICT (key) DO NOTHING`;
+  return reply({ ok: true });
+}
+
 export default async req => {
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
   try {
     const db = getDatabase();
     if (new URL(req.url).pathname.endsWith('/news.json')) return await news(req, db);
+    if (new URL(req.url).pathname.endsWith('/requests.json')) return await requests(req, db);
     if (req.method !== 'GET' && req.method !== 'PUT') return reply({ error: 'method' }, 405);
     const rows = await db.sql`SELECT value FROM kn_store WHERE key = 'blocked'`;
     const old = rows[0]?.value ?? null;
@@ -93,4 +123,4 @@ export default async req => {
   }
 };
 
-export const config = { path: ['/api/blocked.json', '/api/news.json'] };
+export const config = { path: ['/api/blocked.json', '/api/news.json', '/api/requests.json'] };
