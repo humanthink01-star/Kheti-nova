@@ -1,0 +1,9 @@
+[build]
+  command = "mkdir -p public netlify/functions netlify/database/migrations && unzip -oq site.zip -d public && cp blocked.mjs netlify/functions/ && cp 20261225000000_kn_store.sql netlify/database/migrations/"
+  publish = "public"
+
+[build.environment]
+  NODE_VERSION = "22"
+
+[functions]
+  directory = "netlify/functions"
