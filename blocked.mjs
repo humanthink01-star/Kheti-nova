@@ -30,7 +30,7 @@ async function notify(p) {
   if (!key) return { push: 'nokey' };
   const base = { app_id: APP_ID, target_channel: 'push', headings: { en: p.ti }, contents: { en: p.b }, url: process.env.URL || 'https://khetinova.netlify.app', data: { kn: p.i } };
   const targets = p.to ? [{ filters: [{ field: 'tag', key: 'kn_to', relation: '=', value: p.to }] }]
-    : [{ included_segments: ['Total Subscriptions'] }, { included_segments: ['Subscribed Users'] }];
+    : ['Total Users', 'Total Subscriptions', 'Subscribed Users'].map(n => ({ included_segments: [n] })); // ऐप के हिसाब से segment का नाम अलग होता है
   let detail = '';
   for (const target of targets) {
     try {
@@ -38,6 +38,7 @@ async function notify(p) {
       const out = await res.json().catch(() => ({}));
       if (res.ok && out.id) return { push: 'sent' };
       detail = 'OneSignal ' + res.status + ': ' + JSON.stringify(out.errors ?? out).slice(0, 160);
+      if (/not subscribed|no subscribers|All included players/i.test(detail)) break;
       if (res.status === 401 || res.status === 403) break;
     } catch (e) { detail = 'OneSignal से संपर्क नहीं हुआ'; }
   }
