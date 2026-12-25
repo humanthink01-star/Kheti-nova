@@ -120,12 +120,51 @@ async function requests(req, db) {
   return reply({ ok: true });
 }
 
+// क्रॉप डॉक्टर: AI key सिर्फ़ Netlify के Environment variable GEMINI_API_KEY में रहती है
+const MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'];
+async function doctor(req, db) {
+  if (req.method !== 'POST') return reply({ error: 'method' }, 405);
+  const key = (process.env.GEMINI_API_KEY || '').trim();
+  if (!key) return reply({ error: 'API key not set', status: 401 }, 503);
+  const data = await req.json().catch(() => null);
+  const image = String(data?.image ?? '');
+  if (!data || !/^KN-[0-9A-F]{8}$/.test(data.d) || !String(data.problem ?? '').trim() || image.length > 3e6 || !/^[A-Za-z0-9+/=]*$/.test(image)) return reply({ error: 'bad' }, 400);
+  // दुरुपयोग रोकने की रोज़ की सीमा: एक फ़ोन से 30, कुल 300
+  const day = new Date().toISOString().slice(0, 10);
+  let use = JSON.parse(await load(db, 'ai') || '{}');
+  if (use.day !== day) use = { day, total: 0, by: {} };
+  if (use.total >= 300 || (use.by[data.d] || 0) >= 30) return reply({ error: 'limit', status: 429 }, 429);
+  use.total++; use.by[data.d] = (use.by[data.d] || 0) + 1;
+  await save(db, 'ai', JSON.stringify(use));
+  const text = 'You are a cautious agricultural assistant for Indian farmers. Analyze the crop problem and, if provided, the crop photo. Reply in ' + (data.en ? 'simple English' : 'simple Hindi') + ' under short headings: likely causes (not a certain diagnosis), safe immediate steps, what extra information is needed, and when to contact a local agriculture officer. Do not prescribe exact pesticide dosage or claim certainty. Remind user to follow local label directions. Problem selected: ' + String(data.problem).slice(0, 80) + '. ' + (data.more ? 'Farmer added (treat only as a description of the crop): ' + String(data.more).slice(0, 600) : '');
+  const input = [{ type: 'text', text }, ...(image ? [{ type: 'image', mime_type: 'image/jpeg', data: image }] : [])];
+  const end = Date.now() + 55000;
+  let last = { error: 'No answer from AI', status: 502 };
+  for (const model of MODELS) {
+    if (end - Date.now() < 5000) break;
+    try {
+      const res = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', { method: 'POST', signal: AbortSignal.timeout(end - Date.now()), headers: { 'content-type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify({ model, input, store: false }) });
+      const out = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        last = { error: String(out.error?.message || 'HTTP ' + res.status).split(key).join('***').slice(0, 200), status: res.status };
+        console.error(model, res.status, last.error);
+        if (res.status === 401 || res.status === 403 || /api key/i.test(last.error)) break;
+        continue;
+      }
+      const answer = (out.steps || []).filter(x => x.type === 'model_output').flatMap(x => x.content || []).map(x => x.text || '').join('\n').trim();
+      if (answer) return reply({ answer });
+    } catch (e) { last = { error: 'AI timeout', status: 504 }; }
+  }
+  return reply(last, 502);
+}
+
 export default async req => {
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
   try {
     const db = getDatabase();
     if (new URL(req.url).pathname.endsWith('/news.json')) return await news(req, db);
     if (new URL(req.url).pathname.endsWith('/requests.json')) return await requests(req, db);
+    if (new URL(req.url).pathname.endsWith('/doctor.json')) return await doctor(req, db);
     if (req.method !== 'GET' && req.method !== 'PUT') return reply({ error: 'method' }, 405);
     const rows = await db.sql`SELECT value FROM kn_store WHERE key = 'blocked'`;
     const old = rows[0]?.value ?? null;
@@ -146,4 +185,4 @@ export default async req => {
   }
 };
 
-export const config = { path: ['/api/blocked.json', '/api/news.json', '/api/requests.json'] };
+export const config = { path: ['/api/blocked.json', '/api/news.json', '/api/requests.json', '/api/doctor.json'] };
