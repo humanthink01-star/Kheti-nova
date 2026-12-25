@@ -68,22 +68,36 @@ async function news(req, db) {
   return reply({ ok: true, ...(p && p.i === m.i ? await notify(p) : { push: 'off' }) });
 }
 
-// ग्राहक के भुगतान अनुरोध: लिख कोई भी सकता है, पढ़/हटा सिर्फ़ एडमिन (मुहर से)
+// ग्राहक के भुगतान अनुरोध और रेटिंग: लिख कोई भी सकता है, पढ़/हटा सिर्फ़ एडमिन (मुहर से)
 const PLANS = { Basic: 99, Pro: 199, Premium: 299 };
 async function requests(req, db) {
   if (req.method !== 'POST') return reply({ error: 'method' }, 405);
   const data = await req.json().catch(() => null);
   if (!data || typeof data !== 'object') return reply({ error: 'bad' }, 400);
-  const all = async () => (await db.sql`SELECT key, value FROM kn_store WHERE key LIKE 'req:%'`).map(r => ({ key: r.key, ...JSON.parse(r.value) })).sort((a, b) => b.t - a.t);
+  const parse = rows => rows.map(r => ({ key: r.key, ...JSON.parse(r.value) })).sort((a, b) => b.t - a.t);
+  const all = async () => parse(await db.sql`SELECT key, value FROM kn_store WHERE key LIKE 'req:%'`);
+  const allRatings = async () => parse(await db.sql`SELECT key, value FROM kn_store WHERE key LIKE 'rate:%'`);
   const drop = key => db.sql`DELETE FROM kn_store WHERE key = ${key}`;
   if (data.auth !== undefined) {
     const m = await read(data.auth, 'list.');
     if (!m) return reply({ error: 'signature' }, 403);
     if (!(Math.abs(Date.now() - m.t) < 6e5)) return reply({ error: 'time' }, 400);
     for (const x of Array.isArray(m.del) ? m.del.slice(0, 50) : []) await drop(`req:${x.d}:${x.ref}`);
+    for (const d of Array.isArray(m.delr) ? m.delr.slice(0, 50) : []) await drop(`rate:${d}`);
     const items = await all();
     for (const x of items.filter(x => Date.now() - x.t > 60 * DAY)) await drop(x.key);
-    return reply({ items: items.filter(x => Date.now() - x.t <= 60 * DAY).map(({ key, ...x }) => x) }, 200, { 'cache-control': 'no-store' });
+    const strip = list => list.map(({ key, ...x }) => x);
+    return reply({ items: strip(items.filter(x => Date.now() - x.t <= 60 * DAY)), ratings: strip(await allRatings()) }, 200, { 'cache-control': 'no-store' });
+  }
+  // रेटिंग: एक फ़ोन की एक ही, नई आने पर पुरानी बदल जाती है
+  if (data.kind === 'rate') {
+    const { d, s } = data;
+    if (!/^KN-[0-9A-F]{8}$/.test(d) || !Number.isInteger(s) || s < 1 || s > 5) return reply({ error: 'bad' }, 400);
+    const key = `rate:${d}`, list = await allRatings();
+    if (!list.some(x => x.key === key)) for (const x of list.slice(499)) await drop(x.key);
+    const value = JSON.stringify({ d, s, x: String(data.x ?? '').trim().slice(0, 500), t: Date.now() });
+    await db.sql`INSERT INTO kn_store (key, value) VALUES (${key}, ${value}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`;
+    return reply({ ok: true });
   }
   const { d, ref, p } = data;
   if (!/^KN-[0-9A-F]{8}$/.test(d) || !/^KN-REF-\d{6}$/.test(ref) || !Object.hasOwn(PLANS, p)) return reply({ error: 'bad' }, 400);
