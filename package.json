@@ -1,0 +1,9 @@
+{
+  "name": "kheti-nova",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@netlify/database": "latest",
+    "@netlify/functions": "latest"
+  }
+}
